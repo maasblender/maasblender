@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import asyncio
 import contextlib
+import csv
 import datetime
 import io
 import json
@@ -204,6 +205,38 @@ async def deploy_otp_files(
         logger.info("make build-config.json file: %s", data)
 
 
+def validate_flex_stop_times(filename: str, data: bytes) -> None:
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        if "stop_times.txt" not in archive.namelist():
+            return
+        with (
+            archive.open("stop_times.txt") as raw,
+            io.TextIOWrapper(raw, encoding="utf-8-sig", newline="") as stop_times,
+        ):
+            rows = csv.DictReader(stop_times)
+            if "location_id" not in (rows.fieldnames or []):
+                return
+            # Identify flex trips first so regular loop routes can share the feed.
+            flex_trips = {row["trip_id"] for row in rows if row.get("location_id")}
+            if not flex_trips:
+                return
+
+            stop_times.seek(0)
+            seen_stops: set[tuple[str, str]] = set()
+            for row in csv.DictReader(stop_times):
+                trip_id = row["trip_id"]
+                stop_id = row.get("stop_id")
+                if trip_id in flex_trips and stop_id:
+                    key = (trip_id, stop_id)
+                    if key in seen_stops:
+                        raise fastapi.HTTPException(
+                            fastapi.status.HTTP_400_BAD_REQUEST,
+                            f"{filename}: stop_times.txt: duplicate stop_id={stop_id!r} "
+                            f"in trip_id={trip_id!r}",
+                        )
+                    seen_stops.add(key)
+
+
 @app.post("/setup", response_model=response.Message)
 async def setup(request: fastapi.Request, setting: query.Setup):
     timezone = datetime.timezone(datetime.timedelta(hours=setting.timezone))
@@ -227,6 +260,7 @@ async def setup(request: fastapi.Request, setting: query.Setup):
                     filename, data = await file_table.pop(
                         session, filename=ref.filename, url=ref.fetch_url
                     )
+                    validate_flex_stop_times(filename, data)
                     (env.OPENTRIPPLANNER_VOLUME_DIR / urlquote(filename)).write_bytes(
                         data
                     )

@@ -1,6 +1,16 @@
 # SPDX-FileCopyrightText: 2023 TOYOTA MOTOR CORPORATION and MaaS Blender Contributors
 # SPDX-License-Identifier: Apache-2.0
+import io
 import unittest
+import zipfile
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import controller
+from fastapi import HTTPException
+from jschema.query import Setup
 
 # import datetime
 
@@ -69,6 +79,62 @@ class OtpTestCase(unittest.IsolatedAsyncioTestCase):
     #
     # async def asyncTearDown(self):
     #     await self.planner.client.close()
+
+
+class FlexStopTimesTestCase(unittest.IsolatedAsyncioTestCase):
+    def feed(self, rows):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr(
+                "stop_times.txt", "\ufefftrip_id,stop_id,location_id\n" + rows
+            )
+        return buffer.getvalue()
+
+    async def test_setup_rejects_duplicate_stop_before_launching_otp(self):
+        data = self.feed("flex,A,\nother,A,\nflex,B,\nflex,A,\nflex,,zone\n")
+        for network_type in ("gtfs", "gtfs_flex"):
+            setting = Setup(
+                reference_time="20261123",
+                otp_config={"input_files": []},
+                networks={
+                    "flex": {
+                        "type": network_type,
+                        "input_files": [{"filename": "feed.zip"}],
+                    }
+                },
+            )
+            with (
+                self.subTest(network_type=network_type),
+                TemporaryDirectory() as volume,
+                patch.object(
+                    controller,
+                    "env",
+                    SimpleNamespace(OPENTRIPPLANNER_VOLUME_DIR=Path(volume)),
+                ),
+                patch.object(
+                    controller,
+                    "file_table",
+                    controller.httputil.FileManager(table={"feed.zip": data}),
+                ),
+                patch.object(
+                    controller.asyncio, "create_subprocess_exec", AsyncMock()
+                ) as launch,
+            ):
+                with self.assertRaises(HTTPException) as raised:
+                    await controller.setup(None, setting)
+                self.assertEqual(400, raised.exception.status_code)
+                self.assertEqual(
+                    "feed.zip: stop_times.txt: duplicate stop_id='A' in trip_id='flex'",
+                    raised.exception.detail,
+                )
+                self.assertFalse((Path(volume) / "feed.zip").exists())
+                launch.assert_not_called()
+
+    def test_allows_shared_stops_and_fixed_only_loops(self):
+        data = self.feed(
+            "flex,A,\nfixed,A,\nflex,,zone\nfixed,B,\nflex,,zone\nfixed,A,\nflex,B,\n"
+        )
+        controller.validate_flex_stop_times("feed.zip", data)
 
 
 if __name__ == "__main__":
