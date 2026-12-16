@@ -76,7 +76,7 @@ class User:
                 return
             self.task = self.tasks.pop(0)
             failed = yield self.task(self)
-            if failed:
+            if failed is not None:
                 self.tasks = failed
 
 
