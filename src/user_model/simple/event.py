@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import logging
 from enum import Enum
+from math import inf, nextafter
 
 import simpy
 from core import Location, Route
@@ -223,3 +224,14 @@ class Manager:
             self._events[identifier] = self.env.event()
 
         return self._events[identifier]
+
+    def wait_through(self, identifier: EventIdentifier, deadline: float):
+        event = self.event(identifier)
+        # Let events at the deadline arrive before expiring the wait.
+        timeout = self.env.timeout(max(0, nextafter(deadline, inf) - self.env.now))
+        yield event | timeout
+        self.discard(identifier)
+        return event.value if event.triggered else None
+
+    def discard(self, identifier: EventIdentifier):
+        self._events.pop(identifier, None)

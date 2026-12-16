@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import itertools
 import logging
+from dataclasses import replace
+from math import isclose
 
 from core import Location, Route, Runner, Task, User
 from event import (
@@ -123,155 +125,186 @@ class Wait(Task):
             yield self.event_manager.env.timeout(self.dept - self.event_manager.env.now)
 
 
+RESERVATION_RESPONSE_TIMEOUT = 5.0  # simulation minutes
+BOARDING_TIMEOUT = 5.0  # after the confirmed pickup time
+
+
+def same_location(first: Location, second: Location) -> bool:
+    return (
+        first.location_id == second.location_id
+        and isclose(first.lat, second.lat, rel_tol=0, abs_tol=1e-6)
+        and isclose(first.lng, second.lng, rel_tol=0, abs_tol=1e-6)
+    )
+
+
 class Reserve(Task):
-    """
-    (pre)reserve mobility before trip
-    """
-
-    def __init__(
-        self, manager: EventManager, route: Route, fail: list[Task] | None = None
-    ):
-        assert len(route.trips) == 3
-        self.event_manager = manager
-        self.route = route
-        self.service = route.trips[1].service
-        self.org = route.trips[0].org
-        self.dst = route.trips[-1].dst
-        self.fail = fail if fail else []
-
-    def __call__(self, user: User):
-        return self.event_manager.env.process(self._process(user))
-
-    def _process(self, user: User):
-        self.event_manager.enqueue(
-            ReserveEvent(
-                service=self.service,
-                user_id=user.user_id,
-                demand_id=user.demand_id,
-                org=self.route.trips[1].org,
-                dst=self.route.trips[1].dst,
-                dept=self.route.trips[1].dept,
-                now=self.event_manager.env.now,
-            )
-        )
-        event: ReservedEvent = yield self.event_manager.event(
-            ReservedEvent(
-                source=self.service,
-                user_id=user.user_id,
-                demand_id=user.demand_id,
-            )
-        )
-        # wait for departure from pre-reserve time
-        if self.route.trips[0].dept > self.event_manager.env.now:
-            yield self.event_manager.env.timeout(
-                self.route.trips[0].dept - self.event_manager.env.now
-            )
-        if not event.success:
-            if not self.fail:
-                logger.warning(
-                    f"Ignore the user's, {event.user_id}, events "
-                    f"because the {event.source} service could not be reserved and the fail-process was not configured."
-                )
-            return self.fail
-
-        if len(event.route.trips) > 1 and event.route.trips[0].service == "walking":
-            # add pre walking trip from event
-            pre_dst = event.route.trips[0].dst  # maybe org of mobility
-            pre_arrv = event.route.trips[0].arrv
-            mobility_trip = event.route.trips[1]
-        else:
-            pre_dst = self.route.trips[0].dst
-            pre_arrv = self.route.trips[0].arrv
-            mobility_trip = event.route.trips[0]
-        post_span = self.route.trips[2].arrv - self.route.trips[2].dept
-        if len(event.route.trips) > 1 and event.route.trips[-1].service == "walking":
-            # add post walking trip from event
-            post_org = event.route.trips[-1].org  # maybe dst of mobility
-            post_dept = event.route.trips[-1].dept
-            post_arrv = event.route.trips[-1].arrv + post_span
-        else:
-            post_org = self.route.trips[2].org
-            post_dept = mobility_trip.arrv
-            post_arrv = post_dept + post_span
-
-        return [
-            Trip(
-                self.event_manager,
-                org=self.org,
-                dst=pre_dst,
-                service=self.route.trips[0].service,  # walking
-                dept=self.route.trips[0].dept,
-                arrv=pre_arrv,
-            ),
-            ReservedTrip(
-                self.event_manager,
-                org=mobility_trip.org,
-                dst=mobility_trip.dst,
-                service=self.route.trips[1].service,
-                dept=mobility_trip.dept,
-            ),
-            Trip(
-                self.event_manager,
-                org=post_org,  # maybe dst of mobility
-                dst=self.dst,
-                service=self.route.trips[2].service,
-                dept=post_dept,
-                arrv=post_arrv,
-            ),
-        ]
-
-
-class ReservedTrip(Task):
-    """
-    (pre)Reserved trip
-    """
+    """Reserve the selected legs, then run the itinerary in travel order."""
 
     def __init__(
         self,
         manager: EventManager,
-        org: Location,
-        dst: Location,
-        service: str,
-        dept: float,
+        route: Route,
+        indices: list[int],
     ):
         self.event_manager = manager
-        self.service = service
-        self.org = org
-        self.dst = dst
-        self.dept = dept
+        self.route = route
+        self.indices = indices
+        self.service = route.trips[indices[0]].service
+        self.org = route.org
+        self.dst = route.dst
+        self.fail: list[Task] = []
 
     def __call__(self, user: User):
         return self.event_manager.env.process(self._process(user))
 
+    def _fallback(self, user, departure):
+        if self.fail and not isinstance(self.fail[0], Reserve):
+            yield Wait(self.event_manager, departure)(user)
+        return self.fail
+
     def _process(self, user: User):
-        # do not wait (dept is for mobility, not for user)
-        self.event_manager.enqueue(
-            DepartEvent(
-                service=self.service,
-                user_id=user.user_id,
-                demand_id=user.demand_id,
-                now=self.event_manager.env.now,
-            )
-        )
+        manager = self.event_manager
+        env = manager.env
+        departure = max(self.route.dept, user.dept)
+        trips = list(self.route.trips)
+        changed_walks = set()
 
-        # not yield, only wait arrived event here.
-        self.event_manager.event(
-            DepartedEvent(
-                source=self.service,
-                user_id=user.user_id,
-                demand_id=user.demand_id,
-                location=self.org,
-            )
-        )
+        def is_connected():
+            """Apply the confirmed times and check that the legs still connect."""
+            at = max(env.now, departure)
+            location = self.org
+            for index, trip in enumerate(trips):
+                if not same_location(location, trip.org):
+                    return False
+                if index in self.indices:
+                    if at > trip.dept or trip.arrv < trip.dept:
+                        return False
+                    at = trip.arrv
+                else:
+                    if trip.service != "walking":
+                        at = max(at, trip.dept)
+                    at += trip.arrv - trip.dept
+                location = trip.dst
+            return same_location(location, self.dst)
 
-        yield self.event_manager.event(
-            ArrivedEvent(
-                source=self.service,
+        def apply_offer(index, route):
+            offers = [trip for trip in route if trip.service == trips[index].service]
+            if len(offers) != 1:
+                return False
+            offer = offers[0]
+            original = trips[index]
+            trips[index] = offer
+            access = sum(
+                walk.arrv - walk.dept
+                for walk in route
+                if walk.service == "walking"
+                and walk.org.location_id == original.org.location_id
+                and walk.dst.location_id == offer.org.location_id
+            )
+            egress = sum(
+                walk.arrv - walk.dept
+                for walk in route
+                if walk.service == "walking"
+                and walk.org.location_id == offer.dst.location_id
+                and walk.dst.location_id == original.dst.location_id
+            )
+            # Use the mobility endpoints for the surrounding walking legs.
+            # Walking calculates its duration again if its endpoints change.
+            for neighbor, endpoint, stop, extra in (
+                (index - 1, "dst", offer.org, access),
+                (index + 1, "org", offer.dst, egress),
+            ):
+                if 0 <= neighbor < len(trips) and trips[neighbor].service == "walking":
+                    walk = trips[neighbor]
+                    if not same_location(getattr(walk, endpoint), stop):
+                        changed_walks.add(neighbor)
+                    trips[neighbor] = replace(
+                        walk, arrv=walk.arrv + extra, **{endpoint: stop}
+                    )
+            return True
+
+        for index in self.indices:
+            trip = trips[index]
+            manager.enqueue(
+                ReserveEvent(
+                    service=trip.service,
+                    user_id=user.user_id,
+                    demand_id=user.demand_id,
+                    org=trip.org,
+                    dst=trip.dst,
+                    dept=trip.dept,
+                    arrv=trip.arrv,
+                    now=env.now,
+                )
+            )
+            identifier = ReservedEvent(
+                source=trip.service,
                 user_id=user.user_id,
                 demand_id=user.demand_id,
-                location=self.dst,
             )
-        )
+            event = yield from manager.wait_through(
+                identifier, env.now + RESERVATION_RESPONSE_TIMEOUT
+            )
+            if (
+                event is None
+                or not event.success
+                or not event.route
+                or not apply_offer(index, event.route)
+            ):
+                return (yield from self._fallback(user, departure))
+
+        if not is_connected():
+            return (yield from self._fallback(user, departure))
+
+        yield Wait(manager, departure)(user)
+        location = self.org
+        for index, trip in enumerate(trips):
+            if index not in self.indices:
+                if trip.service != "walking":
+                    yield Wait(manager, trip.dept)(user)
+                result = yield Trip(
+                    manager,
+                    trip.org,
+                    trip.dst,
+                    trip.service,
+                    trip.dept,
+                    None if index in changed_walks else trip.arrv,
+                )(user)
+                if result is not None:
+                    break
+                location = trip.dst
+                continue
+
+            if env.now > trip.dept:
+                break
+            identity = {
+                "source": trip.service,
+                "user_id": user.user_id,
+                "demand_id": user.demand_id,
+            }
+            arrived = ArrivedEvent(location=trip.dst, **identity)
+            arrival = manager.event(arrived)
+            manager.enqueue(
+                DepartEvent(trip.service, user.user_id, user.demand_id, env.now)
+            )
+            boarded = yield from manager.wait_through(
+                DepartedEvent(location=trip.org, **identity),
+                trip.dept + BOARDING_TIMEOUT,
+            )
+            if boarded is None:
+                manager.discard(arrived)
+                break
+            event = yield arrival
+            location = event.location
+            if not same_location(location, trip.dst):
+                break
+        else:
+            return
+
+        # Recovery starts at the actual location when travel is already under way.
+        if not same_location(location, self.dst):
+            return [Trip(manager, location, self.dst, "walking", env.now)]
+        return []
 
 
 def filter_plans_by_fixed_service(
@@ -430,6 +463,24 @@ class UserManager(Runner):
         if all(trip.service == "walking" for trip in primary_trips):
             return primary_trips
 
+        if isinstance(primary_trips[0], Reserve):
+            primary = primary_trips[0]
+            reserved_services = {
+                primary.route.trips[index].service for index in primary.indices
+            }
+            secondary_services = {
+                leg.service
+                for task in secondary_trips
+                for leg in (task.route.trips if isinstance(task, Reserve) else [task])
+            }
+            # An earlier reservation can still be held by the service.
+            if reserved_services.isdisjoint(secondary_services):
+                primary.fail = self.trips_with_walking_in_case_of_failure(
+                    secondary_trips
+                )
+                return primary_trips
+            return self.trips_with_walking_in_case_of_failure(primary_trips)
+
         # If the secondary plan is on foot
         if all(trip.service == "walking" for trip in secondary_trips):
             return self.trips_with_walking_in_case_of_failure(primary_trips)
@@ -440,33 +491,38 @@ class UserManager(Runner):
 
         # Set up second plan, as recovery plan for the (first) mobility trip
         # ToDo: secondary trips on might not always be suitable.
-        if isinstance(primary_trips[0], Reserve):
-            primary_trips[0].fail = self.trips_with_walking_in_case_of_failure(
-                secondary_trips
-            )
-        else:
-            assert isinstance(secondary_trips[0], Trip)
-            mobility_trip = next(
-                itertools.dropwhile(lambda e: e.service == "walking", primary_trips)
-            )
-            recovery_trips = list(
-                itertools.dropwhile(lambda e: e.service == "walking", secondary_trips)
-            )
-            mobility_trip.fail = [
-                Trip(
-                    self._event_manager,
-                    org=mobility_trip.org,
-                    dst=recovery_trips[0].org,
-                    dept=recovery_trips[0].dept,
-                    service="walking",
-                ),
-                *self.trips_with_walking_in_case_of_failure(recovery_trips),
-            ]
+        assert isinstance(secondary_trips[0], Trip)
+        mobility_trip = next(
+            itertools.dropwhile(lambda e: e.service == "walking", primary_trips)
+        )
+        recovery_trips = list(
+            itertools.dropwhile(lambda e: e.service == "walking", secondary_trips)
+        )
+        mobility_trip.fail = [
+            Trip(
+                self._event_manager,
+                org=mobility_trip.org,
+                dst=recovery_trips[0].org,
+                dept=recovery_trips[0].dept,
+                service="walking",
+            ),
+            *self.trips_with_walking_in_case_of_failure(recovery_trips),
+        ]
         return self.trips_with_walking_in_case_of_failure(primary_trips)
 
     def _plan_to_trips(self, route: Route):
-        if len(route.trips) == 3 and route.trips[1].service in self.confirmed_services:
-            return [Reserve(self._event_manager, route)]
+        services = [trip.service for trip in route]
+        # Reserve one leg per service. Repeated services keep their usual
+        # reserve-at-pickup flow because the service stores one booking per user.
+        indices = [
+            index
+            for index, service in enumerate(services)
+            if service != "walking"
+            and service in self.confirmed_services
+            and services.count(service) == 1
+        ]
+        if indices:
+            return [Reserve(self._event_manager, route, indices)]
         else:
             return [
                 Trip(
