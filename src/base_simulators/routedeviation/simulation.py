@@ -97,15 +97,16 @@ class Simulation:
             stop = TemporaryStop(lat, lng, loc)
         return stop
 
-    async def reservable(self, org_id: str, dst_id: str):
+    async def reservable(self, org_id: str, dst_id: str, dept: float | None = None):
         stop_org = self._to_stop_like(org_id)
         stop_dst = self._to_stop_like(dst_id)
+        departure = self.env.now if dept is None else dept
         if mobility := self.car_manager.earliest_mobility(
-            stop_org, stop_dst, self.env.now
+            stop_org, stop_dst, departure
         ):
             # Location IDs do not provide coordinates for the configured router.
             return await mobility.is_reservable(
-                mobility.earliest_path(stop_org, stop_dst, self.env.now),
+                mobility.earliest_path(stop_org, stop_dst, departure),
                 router=EqualIntervalRouter(),
             )
         return False

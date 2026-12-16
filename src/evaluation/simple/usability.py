@@ -144,6 +144,7 @@ class UsabilityEvaluator:
                             service=trip.service,
                             org=trip.org.location_id,
                             dst=trip.dst.location_id,
+                            dept=trip.dept,
                         )
                         if trip.service != "walking"
                         else True,

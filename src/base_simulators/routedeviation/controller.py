@@ -137,8 +137,8 @@ async def triggered(event: query.TriggeredEvent | events.Event):
 
 
 @app.get("/reservable", response_model=response.ReservableStatus)
-async def reservable(org: str, dst: str):
-    return {"reservable": await sim.reservable(org, dst)}
+async def reservable(org: str, dst: str, dept: float | None = None):
+    return {"reservable": await sim.reservable(org, dst, dept)}
 
 
 @app.post("/finish", response_model=response.Message)

@@ -86,10 +86,13 @@ class RoutingConfigurationTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({"get"}, set(operations))
         operation = operations["get"]
         self.assertNotIn("requestBody", operation)
-        self.assertEqual(
-            {"org", "dst"},
-            {parameter["name"] for parameter in operation["parameters"]},
-        )
-        for parameter in operation["parameters"]:
-            self.assertEqual("query", parameter["in"])
-            self.assertEqual("string", parameter["schema"]["type"])
+        parameters = {
+            parameter["name"]: parameter for parameter in operation["parameters"]
+        }
+        self.assertEqual({"org", "dst", "dept"}, set(parameters))
+        for name in ("org", "dst"):
+            self.assertTrue(parameters[name]["required"])
+            self.assertEqual("query", parameters[name]["in"])
+            self.assertEqual("string", parameters[name]["schema"]["type"])
+        self.assertEqual("query", parameters["dept"]["in"])
+        self.assertFalse(parameters["dept"]["required"])

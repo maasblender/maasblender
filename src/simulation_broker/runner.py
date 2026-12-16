@@ -70,6 +70,9 @@ class HttpRunner(Runner):
         await self._post("finish")
         await self._session.close()
 
-    async def reservable(self, org: str, dst: str):
-        response = await self._get("reservable", {"org": org, "dst": dst})
+    async def reservable(self, org: str, dst: str, dept: float | None = None):
+        params: dict[str, str | float] = {"org": org, "dst": dst}
+        if dept is not None:
+            params["dept"] = dept
+        response = await self._get("reservable", params)
         return response["reservable"]

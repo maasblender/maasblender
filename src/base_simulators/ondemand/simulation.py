@@ -69,7 +69,7 @@ class Simulation:
                     org=org,
                     dst=dst,
                     desired=self.env.datetime_from(dept)
-                    if dept
+                    if dept is not None
                     else self.env.datetime_now,
                     ideal=timedelta(
                         minutes=self.network.duration(org.stop_id, dst.stop_id)

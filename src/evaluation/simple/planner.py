@@ -90,10 +90,15 @@ class ReservableChecker:
     async def close(self):
         await self._session.close()
 
-    async def reservable(self, service: str, org: str, dst: str) -> bool:
+    async def reservable(
+        self, service: str, org: str, dst: str, dept: float | None = None
+    ) -> bool:
+        params: dict[str, str | float] = {"service": service, "org": org, "dst": dst}
+        if dept is not None:
+            params["dept"] = dept
         async with self._session.get(
             url=self._endpoint,
-            params={"service": service, "org": org, "dst": dst},
+            params=params,
         ) as response:
             await httputil.check_response(response)
             return (await response.json())["reservable"]
