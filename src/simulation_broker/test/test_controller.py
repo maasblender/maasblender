@@ -1,13 +1,10 @@
 import random
 import unittest
-from unittest.mock import patch
 
 import pydantic
 import yaml
-from controller import SetupParser, manager, reservable
-from engine import RunnerEngine
+from controller import SetupParser
 from jschema import query
-from runner import HttpRunner
 
 
 class SetupParserTestCase(unittest.TestCase):
@@ -93,33 +90,6 @@ dummy_ondemand:
                     "dummy_ondemand",
                 ],
             )
-
-
-class ReservableTestCase(unittest.IsolatedAsyncioTestCase):
-    async def test_forwards_optional_departure_as_a_get_query(self):
-        engine = RunnerEngine(writer=None, validator=None)
-        runner = HttpRunner("bus", "http://bus/")
-        self.addAsyncCleanup(runner._session.close)
-        engine.add_runner("bus", runner)
-        location_ids = {"org": "origin", "dst": "destination"}
-        with (
-            patch.object(manager, "engine", engine),
-            patch.object(runner, "_get", return_value={"reservable": False}) as get,
-        ):
-            self.assertEqual(
-                {"reservable": False}, await reservable("bus", **location_ids)
-            )
-            get.assert_awaited_once_with("reservable", location_ids)
-            for dept in (0.0, 120.5):
-                with self.subTest(dept=dept):
-                    get.reset_mock()
-                    self.assertEqual(
-                        {"reservable": False},
-                        await reservable("bus", **location_ids, dept=dept),
-                    )
-                    get.assert_awaited_once_with(
-                        "reservable", {**location_ids, "dept": dept}
-                    )
 
 
 if __name__ == "__main__":

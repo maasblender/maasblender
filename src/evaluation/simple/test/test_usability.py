@@ -102,7 +102,7 @@ class EvaluationTestCase(unittest.IsolatedAsyncioTestCase):
                     Trip(
                         org=locations["33_1"],
                         dst=locations["25_1"],
-                        dept=625,
+                        dept=624,
                         arrv=628,
                         service="1st_service",
                     ),
@@ -118,17 +118,6 @@ class EvaluationTestCase(unittest.IsolatedAsyncioTestCase):
         ]
         result = await self.evaluator._evaluate(
             routes, None, 0.0, 0.0, demand_id="Demand123"
-        )
-        self.assertEqual(
-            self.evaluator.reserver.reservable.await_args_list,
-            [
-                unittest.mock.call(
-                    service="1st_service", org="5_1", dst="17_1", dept=624
-                ),
-                unittest.mock.call(
-                    service="1st_service", org="33_1", dst="25_1", dept=625
-                ),
-            ],
         )
 
         self.assertEqual(

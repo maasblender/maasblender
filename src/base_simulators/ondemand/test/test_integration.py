@@ -3,7 +3,6 @@
 import logging
 import unittest
 from datetime import date, datetime, time, timedelta
-from unittest.mock import patch
 
 from core import EventType, Group, Network, Service, Stop, StopTime, Trip
 from simulation import CarSetting, Simulation
@@ -89,19 +88,13 @@ class OneMobilityTestCase(unittest.TestCase):
         self.simulation.start()
 
     def test_reservable_uses_the_requested_departure(self):
-        self.simulation.env.run(until=30)
-        with patch.object(
-            self.simulation.car_manager, "minimum_delay"
-        ) as minimum_delay:
-            for dept, expected in ((None, 30), (0.0, 0), (120.5, 120.5)):
-                with self.subTest(dept=dept):
-                    self.simulation.reservable(
-                        self.stop1.stop_id, self.stop2.stop_id, dept
-                    )
-                    self.assertEqual(
-                        self.base_datetime + timedelta(minutes=expected),
-                        minimum_delay.call_args.args[0].desired,
-                    )
+        self.simulation.env.run(until=90)
+        org, dst = self.stop1.stop_id, self.stop2.stop_id
+
+        self.assertTrue(self.simulation.reservable(org, dst))
+        self.assertFalse(self.simulation.reservable(org, dst, 0.0))
+        self.assertTrue(self.simulation.reservable(org, dst, 120.5))
+        self.assertFalse(self.simulation.reservable(org, dst, 3000.0))
 
     def test_no_operation_without_reservations(self):
         triggered_events = run(self.simulation, until=24 * 60)
