@@ -37,7 +37,7 @@ class Runner:
     async def finish(self) -> None:
         pass
 
-    async def reservable(self, org: str, dst: str) -> bool:
+    async def reservable(self, org: str, dst: str, dept: float | None = None) -> bool:
         pass
 
 
@@ -105,10 +105,12 @@ class RunnerEngine:
                 logger.info("error on %s", runner)
                 raise
 
-    async def reservable(self, service: str, org: str, dst: str):
+    async def reservable(
+        self, service: str, org: str, dst: str, dept: float | None = None
+    ):
         if runner := self._runners.get(service, None):
             try:
-                return await runner.reservable(org, dst)
+                return await runner.reservable(org, dst, dept)
             except:
                 logger.info("error on %s", runner)
                 raise

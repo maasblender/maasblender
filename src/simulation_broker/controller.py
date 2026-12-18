@@ -230,8 +230,8 @@ async def plan(
 
 
 @app.get("/reservable", response_model=response.ReservableStatus)
-async def reservable(service: str, org: str, dst: str):
-    return {"reservable": await manager.engine.reservable(service, org, dst)}
+async def reservable(service: str, org: str, dst: str, dept: float | None = None):
+    return {"reservable": await manager.engine.reservable(service, org, dst, dept)}
 
 
 @app.post("/finish", response_model=response.Message)

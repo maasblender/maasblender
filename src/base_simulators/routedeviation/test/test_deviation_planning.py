@@ -217,6 +217,19 @@ class DeviationPlanningTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIn("user", car.users)
         self.assertEqual({}, car.deviation_plans)
 
+    async def test_reservable_uses_the_requested_departure(self):
+        sim = self.create_simulation(capacity=1)
+        await self.reserve(sim)
+        sim.env.run(until=541)
+
+        self.assertTrue(await sim.reservable("origin", "destination"))
+        self.assertFalse(await sim.reservable("origin", "destination", 0.0))
+        last_departure = 24 * 60 + 9 * 60
+        self.assertTrue(await sim.reservable("flex", "destination", last_departure))
+        self.assertFalse(
+            await sim.reservable("origin", "destination", last_departure + 0.1)
+        )
+
     async def test_brute_force_reservation_and_equal_interval_inquiry(self):
         response = MagicMock()
         response.json = AsyncMock(
