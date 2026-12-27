@@ -89,8 +89,14 @@ class FilesReader:
         )
 
     def _parse_calender_dates(self, row: typing.Mapping[str, str]):
-        self._services[row["service_id"]].append_exception(
-            exception_date=str_date(row["date"]), added=row["exception_type"] == "1"
+        exception_date = str_date(row["date"])
+        # service_id may be defined only in calendar_dates.txt; it then operates
+        # only on the added dates, so the dates given here have no effect.
+        self._services.setdefault(
+            row["service_id"],
+            Service(start_date=exception_date, end_date=exception_date),
+        ).append_exception(
+            exception_date=exception_date, added=row["exception_type"] == "1"
         )
 
     def _parse_stop_time(self, row: typing.Mapping[str, str]):

@@ -83,7 +83,12 @@ class FilesReader:
             for service_id, exception_date, is_added in FileReader(
                 f, parse_calendar_dates
             ):
-                self._services[service_id].append_exception(exception_date, is_added)
+                # service_id may be defined only in calendar_dates.txt; it then operates
+                # only on the added dates, so the dates given here have no effect.
+                self._services.setdefault(
+                    service_id,
+                    Service(start_date=exception_date, end_date=exception_date),
+                ).append_exception(exception_date, is_added)
 
         with archive.open("stop_times.txt") as f:
             for k, v in FileReader(f, self.parse_stop_time):

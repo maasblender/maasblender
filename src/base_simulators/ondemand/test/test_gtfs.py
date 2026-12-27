@@ -229,6 +229,15 @@ class ReadFlexTestCase(unittest.TestCase):
                 expected_service._removed_exceptions, actual_service._removed_exceptions
             )
 
+    def test_service_defined_only_in_calender_dates(self):
+        self.reader._parse_calender_dates(
+            {"service_id": "E003", "date": "20220103", "exception_type": "1"}
+        )
+
+        service = self.reader._services["E003"]
+        self.assertTrue(service.is_operation(datetime.date(2022, 1, 3)))
+        self.assertFalse(service.is_operation(datetime.date(2022, 1, 4)))
+
     def test_successfully_parse_trip(self):
         for row in self.stops:
             self.reader._parse_stop(row)
